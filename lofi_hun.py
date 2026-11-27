@@ -4,10 +4,21 @@ import math
 import os
 import sqlite3
 import calendar
+import ctypes
+import ctypes.wintypes
 from datetime import datetime, timedelta
-from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QHBoxLayout
-from PyQt6.QtCore import Qt, QTimer, QTime, QPoint, QVariantAnimation, QRectF, QUrl, QRect, QSize
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPainterPath, QIcon, QGuiApplication, QPolygon
+from PyQt6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QHBoxLayout,
+    QListWidget, QListWidgetItem, QFileDialog, QComboBox, QMessageBox, QAbstractItemView
+)
+from PyQt6.QtCore import (
+    Qt, QTimer, QTime, QPoint, QVariantAnimation, QRectF, QUrl, QRect, QSize,
+    QAbstractNativeEventFilter, QMarginsF
+)
+from PyQt6.QtGui import (
+    QPainter, QColor, QPen, QBrush, QPainterPath, QIcon, QGuiApplication, QPolygon,
+    QPixmap, QImage, QPdfWriter, QPageSize, QPageLayout
+)
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QSoundEffect
 
 class LofiOrb(QWidget):
@@ -38,6 +49,12 @@ class LofiOrb(QWidget):
         self.is_focus_mode = True
         self.is_mini_mode = False
         self.drag_pos = QPoint()
+        self.focus_duration = 25 * 60
+        self.rest_duration = 5 * 60
+        self.custom_focus_mins = 25
+        self.custom_rest_mins = 5
+        self.in_attic = False
+        self.attic_offset = 0.0
         
         # View State
         self.current_view = "TIMER"
@@ -69,6 +86,9 @@ class LofiOrb(QWidget):
         self.basement_anim = QVariantAnimation(self)
         self.basement_anim.setDuration(400)
         self.basement_anim.valueChanged.connect(self.animate_basement)
+        self.attic_anim = QVariantAnimation(self)
+        self.attic_anim.setDuration(400)
+        self.attic_anim.valueChanged.connect(self.animate_attic)
 
         # Audio Engine
         self.player = QMediaPlayer()
@@ -100,6 +120,9 @@ class LofiOrb(QWidget):
         self.bot.show()
         self.pinned_snips = []
         self.snip_overlay = None
+        self.is_snipping = False
+        self.stash_gallery = None
+        self.hotkey_filter = None
 
     # --- DATABASE LOGIC ---
     def get_current_logical_date(self):
@@ -114,6 +137,8 @@ class LofiOrb(QWidget):
             base_dir = os.path.dirname(os.path.abspath(__file__))
             
         self.db_path = os.path.join(base_dir, "zen_garden.db")
+        self.stash_dir = os.path.join(base_dir, "stash_cache")
+        os.makedirs(self.stash_dir, exist_ok=True)
         self.conn = sqlite3.connect(self.db_path)
         self.cursor = self.conn.cursor()
         self.cursor.execute("CREATE TABLE IF NOT EXISTS daily_focus (date TEXT PRIMARY KEY, minutes INTEGER)")
@@ -153,6 +178,11 @@ class LofiOrb(QWidget):
         self.basement_container = QWidget(self)
         self.basement_container.setFixedSize(self.size, self.size)
         self.basement_container.move(self.size, self.size)
+        self.attic_container = QWidget(self)
+        self.attic_container.setFixedSize(self.size, self.size)
+        self.attic_container.move(0, -self.size)
+
+        self.setup_attic_ui()
         
         self.setup_analytics_ui()
         self.setup_timer_ui()
@@ -160,6 +190,11 @@ class LofiOrb(QWidget):
         
         self.nav_left = self.create_main_nav_btn("<", 10, self.on_nav_left_clicked)
         self.nav_right = self.create_main_nav_btn(">", self.size - 30, self.on_nav_right_clicked)
+        self.nav_up = QPushButton("▲", self)
+        self.nav_up.setGeometry(self.size // 2 - 15, 8, 30, 20)
+        self.nav_up.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_up.setStyleSheet("background: transparent; color: #a9b1d6; font-size: 14px; font-weight: bold; border: none;")
+        self.nav_up.clicked.connect(self.toggle_attic)
 
     def create_main_nav_btn(self, text, x_pos, callback):
         btn = QPushButton(text, self)
@@ -322,6 +357,122 @@ class LofiOrb(QWidget):
         b_layout.addWidget(self.basement_stats_lbl)
         
         self.update_garden_data()
+    
+    def setup_attic_ui(self):
+        layout = QVBoxLayout(self.attic_container)
+        layout.setContentsMargins(48, 34, 48, 22)
+        layout.setSpacing(8)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+
+        title = QLabel("POMODORO")
+        title.setStyleSheet("color: #a9b1d6; font-size: 13px; font-weight: bold; letter-spacing: 3px;")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(title)
+        layout.addSpacing(4)
+
+        # 2x2 Quick Presets (Row 1 & Row 2)
+        for pair in [[(25, 5), (60, 30)], [(90, 30), (120, 30)]]:
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            for f_m, r_m in pair:
+                btn = self.create_button(f"{f_m}m / {r_m}m", lambda _, f=f_m, r=r_m: self.apply_pomo_preset(f, r))
+                row.addWidget(btn)
+            layout.addLayout(row)
+
+        layout.addSpacing(6)
+
+        # Custom Focus Row
+        f_row = QHBoxLayout()
+        f_tag = QLabel("FOCUS")
+        f_tag.setStyleSheet("color: #ff6b6b; font-size: 11px; font-weight: bold; letter-spacing: 2px; min-width: 50px;")
+        f_dec = self.create_button("-", lambda: self.adjust_custom_pomo("focus", -5))
+        f_dec.setFixedSize(26, 24)
+        self.custom_focus_lbl = QLabel(f"{self.custom_focus_mins}m")
+        self.custom_focus_lbl.setStyleSheet("color: #ff6b6b; font-size: 14px; font-weight: bold; font-family: 'Consolas'; min-width: 42px;")
+        self.custom_focus_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        f_inc = self.create_button("+", lambda: self.adjust_custom_pomo("focus", 5))
+        f_inc.setFixedSize(26, 24)
+        f_row.addWidget(f_tag)
+        f_row.addStretch()
+        f_row.addWidget(f_dec)
+        f_row.addWidget(self.custom_focus_lbl)
+        f_row.addWidget(f_inc)
+        layout.addLayout(f_row)
+
+        # Custom Rest Row
+        r_row = QHBoxLayout()
+        r_tag = QLabel("REST")
+        r_tag.setStyleSheet("color: #10b981; font-size: 11px; font-weight: bold; letter-spacing: 2px; min-width: 50px;")
+        r_dec = self.create_button("-", lambda: self.adjust_custom_pomo("rest", -1))
+        r_dec.setFixedSize(26, 24)
+        self.custom_rest_lbl = QLabel(f"{self.custom_rest_mins}m")
+        self.custom_rest_lbl.setStyleSheet("color: #10b981; font-size: 14px; font-weight: bold; font-family: 'Consolas'; min-width: 42px;")
+        self.custom_rest_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        r_inc = self.create_button("+", lambda: self.adjust_custom_pomo("rest", 1))
+        r_inc.setFixedSize(26, 24)
+        r_row.addWidget(r_tag)
+        r_row.addStretch()
+        r_row.addWidget(r_dec)
+        r_row.addWidget(self.custom_rest_lbl)
+        r_row.addWidget(r_inc)
+        layout.addLayout(r_row)
+
+        layout.addSpacing(4)
+        apply_btn = self.create_button("APPLY CUSTOM", lambda: self.apply_pomo_preset(self.custom_focus_mins, self.custom_rest_mins))
+        layout.addWidget(apply_btn)
+
+        layout.addStretch()
+
+        back_btn = QPushButton("▼")
+        back_btn.setFixedSize(30, 20)
+        back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        back_btn.setStyleSheet("background: transparent; color: #a9b1d6; font-size: 14px; font-weight: bold; border: none;")
+        back_btn.clicked.connect(self.toggle_attic)
+        layout.addWidget(back_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+    def adjust_custom_pomo(self, target, delta):
+        if target == "focus":
+            self.custom_focus_mins = max(5, min(240, self.custom_focus_mins + delta))
+            self.custom_focus_lbl.setText(f"{self.custom_focus_mins}m")
+        else:
+            self.custom_rest_mins = max(1, min(60, self.custom_rest_mins + delta))
+            self.custom_rest_lbl.setText(f"{self.custom_rest_mins}m")
+
+    def apply_pomo_preset(self, focus_mins, rest_mins):
+        self.focus_duration = focus_mins * 60
+        self.rest_duration = rest_mins * 60
+        self.custom_focus_mins = focus_mins
+        self.custom_rest_mins = rest_mins
+        self.custom_focus_lbl.setText(f"{focus_mins}m")
+        self.custom_rest_lbl.setText(f"{rest_mins}m")
+        self.reset_pomo()
+        self.toggle_attic()
+        self.show_status_feedback(f"SET {focus_mins}/{rest_mins}M")
+
+    def toggle_attic(self):
+        if self.is_mini_mode or self.current_view != "TIMER":
+            return
+        self.in_attic = not self.in_attic
+        self.attic_anim.stop()
+        self.attic_anim.setStartValue(self.attic_offset)
+        self.attic_anim.setEndValue(float(self.size) if self.in_attic else 0.0)
+
+        if self.in_attic:
+            self.nav_up.hide()
+            self.nav_left.hide()
+            self.nav_right.hide()
+        else:
+            self.nav_up.show()
+            self.nav_left.show()
+            self.nav_right.show()
+
+        self.attic_anim.start()
+
+    def animate_attic(self, val):
+        self.attic_offset = float(val)
+        self.timer_container.move(int(-self.slide_offset), int(self.attic_offset))
+        self.attic_container.move(int(-self.slide_offset), int(self.attic_offset - self.size))
+        self.update()    
 
     def create_picker_arrow(self, text, callback):
         btn = QPushButton(text)
@@ -433,13 +584,16 @@ class LofiOrb(QWidget):
         self.slide_anim.setEndValue(target_val)
         
         if target_view == "TIMER":
+            self.nav_up.show()
             self.nav_left.show()
             self.nav_right.show()
         elif target_view == "GARDEN":
+            self.nav_up.hide()
             self.nav_left.show()
             self.nav_right.hide()
             self.update_garden_data()
         elif target_view == "ANALYTICS":
+            self.nav_up.hide()
             self.nav_left.hide()
             self.nav_right.show()
             
@@ -447,7 +601,8 @@ class LofiOrb(QWidget):
 
     def animate_slide(self, val):
         self.slide_offset = float(val) * self.size
-        self.timer_container.move(int(-self.slide_offset), 0)
+        self.timer_container.move(int(-self.slide_offset), int(self.attic_offset))
+        self.attic_container.move(int(-self.slide_offset), int(self.attic_offset - self.size))
         self.garden_container.move(int(self.size - self.slide_offset), int(-self.basement_offset))
         self.basement_container.move(int(self.size - self.slide_offset), int(self.size - self.basement_offset))
         self.analytics_container.move(int(-self.size - self.slide_offset), 0)
@@ -498,7 +653,7 @@ class LofiOrb(QWidget):
                         
                     if self.is_mini_mode: self.toggle_mini_mode()
                     self.is_focus_mode = not self.is_focus_mode
-                    self.total_pomo_time = 25 * 60 if self.is_focus_mode else 5 * 60
+                    self.total_pomo_time = self.focus_duration if self.is_focus_mode else self.rest_duration
                     self.pomo_time_left = self.total_pomo_time
                     
                     if not self.is_focus_mode:
@@ -539,7 +694,7 @@ class LofiOrb(QWidget):
                     
             self.is_pomo_running = False
             self.is_focus_mode = True
-            self.total_pomo_time = 25 * 60
+            self.total_pomo_time = self.focus_duration
             self.pomo_time_left = self.total_pomo_time
             self.start_btn.setText("START")
             self.pomo_status.setText("FOCUS")
@@ -759,7 +914,7 @@ class LofiOrb(QWidget):
         else: r, g, b = int(r * 0.9), g, int(b * 1.2)
 
         painter.save()
-        painter.translate(-int(self.slide_offset), 0)
+        painter.translate(-int(self.slide_offset), int(self.attic_offset))
         painter.setBrush(QBrush(QColor(min(255, max(0, r)), min(255, max(0, g)), min(255, max(0, b)), 240)))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(0, 0, self.current_window_size, self.current_window_size)
@@ -803,6 +958,14 @@ class LofiOrb(QWidget):
                 
         painter.restore()
         painter.restore()
+
+        if self.attic_offset > 0:
+            painter.save()
+            painter.translate(int(-self.slide_offset), int(self.attic_offset - self.size))
+            painter.setBrush(QBrush(QColor(min(255, max(0, r)), min(255, max(0, g)), min(255, max(0, b)), 240)))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(0, 0, self.size, self.size)
+            painter.restore()
 
         if self.slide_offset > 0:
             painter.save()
@@ -869,7 +1032,7 @@ class LofiOrb(QWidget):
             self.time_adjust_widget.hide()
             self.util_widget.hide()
             self.nav_right.hide()
-            self.nav_left.hide()
+            self.nav_up.hide()
             
             # Sync the bot's state with the current mode
             self.bot.is_focusing = self.is_focus_mode
@@ -884,7 +1047,7 @@ class LofiOrb(QWidget):
                 self.util_widget.show()
                 if self.current_view == "TIMER": 
                     self.nav_right.show()
-                    self.nav_left.show()
+                    self.nav_up.show()
         self.focus_anim.start()
 
     def animate_focus(self, val):
@@ -918,7 +1081,7 @@ class LofiOrb(QWidget):
             self.time_adjust_widget.hide()
             self.util_widget.hide()
             self.nav_right.hide()
-            self.nav_left.hide()
+            self.nav_up.hide()
             self.mini_season_btn.setText(f"✦ {self.seasons[self.current_season_idx][:3]} ✦")
             self.mini_season_btn.show()
         else:
@@ -930,7 +1093,7 @@ class LofiOrb(QWidget):
                 self.util_widget.show()
                 if self.current_view == "TIMER":
                     self.nav_right.show()
-                    self.nav_left.show()
+                    self.nav_up.show()
         self.window_anim.start()
 
     def animate_window_size(self, val):
@@ -945,6 +1108,7 @@ class LofiOrb(QWidget):
         self.garden_container.setFixedSize(self.current_window_size, self.current_window_size)
         self.basement_container.setFixedSize(self.current_window_size, self.current_window_size)
         self.analytics_container.setFixedSize(self.current_window_size, self.current_window_size)
+        self.attic_container.setFixedSize(self.current_window_size, self.current_window_size)
         
         progress = (val - self.mini_size) / (self.size - self.mini_size) 
         m = int(10 + (30 * progress)) 
@@ -1034,9 +1198,47 @@ class LofiOrb(QWidget):
             self.drag_pos = event.globalPosition().toPoint()
 
     def start_snip(self):
-        self.snip_overlay = SnipOverlay(self)        
+        if self.is_snipping:
+            return
+        self.is_snipping = True
+        self.snip_overlay = SnipOverlay(self, mode="PIN")
+
+    def start_stash_snip(self):
+        # Guard against double-triggering or capturing the gallery itself
+        if self.is_snipping:
+            return
+        if self.stash_gallery and self.stash_gallery.isVisible():
+            return
+
+        self.is_snipping = True
+        self._orb_was_visible = self.isVisible()
+        self._bot_was_visible = self.bot.isVisible()
+
+        # Hide Orb & BoomBot so they don't photobomb the screenshot
+        self.hide()
+        self.bot.hide()
+        self.bot.bubble.hide()
+
+        QTimer.singleShot(120, self._launch_stash_overlay)
+
+    def _launch_stash_overlay(self):
+        self.snip_overlay = SnipOverlay(self, mode="STASH")
+
+    def open_stash_gallery(self):
+        if self.is_snipping:
+            return
+        if self.stash_gallery is None:
+            self.stash_gallery = StashGallery(self)
+        self.stash_gallery.refresh_gallery()
+        self.stash_gallery.show()
+        self.stash_gallery.raise_()
+        self.stash_gallery.activateWindow()
 
     def closeEvent(self, event):
+        if self.hotkey_filter:
+            self.hotkey_filter.unregister_all()
+        if self.stash_gallery:
+            self.stash_gallery.close()
         for pin in self.pinned_snips[:]:
             pin.close()
         self.player.stop()
@@ -1134,9 +1336,10 @@ class PinnedSnip(QWidget):
 
 
 class SnipOverlay(QWidget):
-    def __init__(self, parent_orb):
+    def __init__(self, parent_orb, mode="PIN"):
         super().__init__()
         self.parent_orb = parent_orb
+        self.mode = mode
         self.start_pos = QPoint()
         self.end_pos = QPoint()
         self.is_selecting = False
@@ -1146,25 +1349,23 @@ class SnipOverlay(QWidget):
         self.dpr = self.full_pixmap.devicePixelRatio()
 
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint | 
-            Qt.WindowType.WindowStaysOnTopHint | 
+            Qt.WindowType.FramelessWindowHint |
+            Qt.WindowType.WindowStaysOnTopHint |
             Qt.WindowType.Tool
         )
         self.setGeometry(screen.geometry())
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.show()
+        self.activateWindow()
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.drawPixmap(0, 0, self.full_pixmap)
-
-        # Dim the entire screen
         painter.fillRect(self.rect(), QColor(10, 10, 15, 140))
 
         if self.is_selecting:
             sel_rect = QRect(self.start_pos, self.end_pos).normalized()
             if sel_rect.width() > 2 and sel_rect.height() > 2:
-                # Scale source rectangle by Windows DPI ratio so it fills the entire box
                 src_rect = QRect(
                     int(sel_rect.x() * self.dpr),
                     int(sel_rect.y() * self.dpr),
@@ -1172,7 +1373,9 @@ class SnipOverlay(QWidget):
                     int(sel_rect.height() * self.dpr)
                 )
                 painter.drawPixmap(sel_rect, self.full_pixmap, src_rect)
-                painter.setPen(QPen(QColor("#ffb347"), 2, Qt.PenStyle.DashLine))
+                # Sage green dashed border for Stash, amber for Pin
+                border_col = QColor("#10b981") if self.mode == "STASH" else QColor("#ffb347")
+                painter.setPen(QPen(border_col, 2, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(sel_rect)
 
@@ -1204,14 +1407,32 @@ class SnipOverlay(QWidget):
                     int(sel_rect.height() * self.dpr)
                 )
                 cropped = self.full_pixmap.copy(src_rect)
-                pin = PinnedSnip(cropped, sel_rect.topLeft(), self.dpr, self.parent_orb)
-                self.parent_orb.pinned_snips.append(pin)
-                self.parent_orb.bot.speak("Pinned! òwó")
-                self.parent_orb.bot.sfx_pet.play()
+
+                if self.mode == "STASH":
+                    ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
+                    out_path = os.path.join(self.parent_orb.stash_dir, f"stash_{ts}.png")
+                    cropped.save(out_path, "PNG")
+                    count = len([f for f in os.listdir(self.parent_orb.stash_dir) if f.lower().endswith(".png")])
+                    self.parent_orb.bot.speak(f"Stashed! ({count})")
+                    self.parent_orb.bot.sfx_pet.play()
+                else:
+                    pin = PinnedSnip(cropped, sel_rect.topLeft(), self.dpr, self.parent_orb)
+                    self.parent_orb.pinned_snips.append(pin)
+                    self.parent_orb.bot.speak("Pinned! òwó")
+                    self.parent_orb.bot.sfx_pet.play()
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
             self.close()
+
+    def closeEvent(self, event):
+        self.parent_orb.is_snipping = False
+        if self.mode == "STASH":
+            if getattr(self.parent_orb, "_orb_was_visible", True):
+                self.parent_orb.show()
+            if getattr(self.parent_orb, "_bot_was_visible", True):
+                self.parent_orb.bot.show()
+        event.accept()
 
 class SpeechBubble(QWidget):
     def __init__(self):
@@ -1672,9 +1893,352 @@ class BoomBot(QWidget):
         for p in self.energy_particles:
             if p['is_foreground']:
                 self.draw_bot_particle(painter, p)
+
+class GlobalHotkeyFilter(QAbstractNativeEventFilter):
+    WM_HOTKEY = 0x0312
+    MOD_ALT = 0x0001
+    MOD_CONTROL = 0x0002
+    MOD_NOREPEAT = 0x4000
+    VK_Z = 0x5A
+    VK_X = 0x58
+
+    def __init__(self, parent_orb):
+        super().__init__()
+        self.parent_orb = parent_orb
+        self.user32 = ctypes.windll.user32
+        self.registered_ids = []
+
+        # ID 1: Ctrl + Alt + Z -> Stash Snip
+        if self.user32.RegisterHotKey(None, 1, self.MOD_CONTROL | self.MOD_ALT | self.MOD_NOREPEAT, self.VK_Z):
+            self.registered_ids.append(1)
+        # ID 2: Ctrl + Alt + X -> Open Stash Gallery
+        if self.user32.RegisterHotKey(None, 2, self.MOD_CONTROL | self.MOD_ALT | self.MOD_NOREPEAT, self.VK_X):
+            self.registered_ids.append(2)
+
+    def unregister_all(self):
+        for hk_id in self.registered_ids:
+            self.user32.UnregisterHotKey(None, hk_id)
+        self.registered_ids.clear()
+
+    def nativeEventFilter(self, eventType, message):
+        if eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            msg = ctypes.wintypes.MSG.from_address(int(message))
+            if msg.message == self.WM_HOTKEY:
+                if msg.wParam == 1:
+                    QTimer.singleShot(0, self.parent_orb.start_stash_snip)
+                    return True, 0
+                elif msg.wParam == 2:
+                    QTimer.singleShot(0, self.parent_orb.open_stash_gallery)
+                    return True, 0
+        return False, 0
+
+class ReorderableListWidget(QListWidget):
+    def __init__(self, on_reorder=None):
+        super().__init__()
+        self.on_reorder = on_reorder
+        self.setViewMode(QListWidget.ViewMode.IconMode)
+        self.setIconSize(QSize(150, 105))
+        self.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.setMovement(QListWidget.Movement.Snap)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setSpacing(8)
+
+    def dropEvent(self, event):
+        if event.source() != self:
+            super().dropEvent(event)
+            return
+
+        src_item = self.currentItem()
+        if not src_item:
+            return
+        src_row = self.row(src_item)
+
+        dst_item = self.itemAt(event.position().toPoint())
+        dst_row = self.row(dst_item) if dst_item else self.count() - 1
+
+        if src_row != dst_row:
+            item = self.takeItem(src_row)
+            self.insertItem(dst_row, item)
+            self.setCurrentItem(item)
+
+        # Prevent Qt from auto-deleting the moved item, then snap the grid
+        event.setDropAction(Qt.DropAction.IgnoreAction)
+        event.accept()
+        self.doItemsLayout()
+
+        if self.on_reorder:
+            self.on_reorder()
+
+class StashGallery(QWidget):
+    def __init__(self, parent_orb):
+        super().__init__()
+        self.parent_orb = parent_orb
+        self.setWindowTitle("Lofi Hun — Stash Gallery")
+        self.resize(680, 480)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        self.setStyleSheet("""
+            QWidget { background-color: #141419; color: #e2e8f0; font-family: 'Consolas'; }
+            QListWidget {
+                background-color: #1b1b24; border: 2px solid #2e2e3d; border-radius: 8px; padding: 8px;
+            }
+            QListWidget::item {
+                background-color: #242430; border: 1px solid #3a3a4d; border-radius: 6px; padding: 6px; margin: 4px;
+            }
+            QListWidget::item:selected {
+                border: 2px solid #ffb347; background-color: #2d2d3d;
+            }
+            QPushButton {
+                background-color: #2a2a35; color: #a9b1d6; border: 2px solid #444;
+                border-radius: 8px; padding: 7px 14px; font-weight: bold; font-size: 11px;
+            }
+            QPushButton:hover { border-color: #ffb347; color: #ffb347; }
+            QComboBox {
+                background-color: #2a2a35; color: #ffb347; border: 2px solid #444;
+                border-radius: 6px; padding: 5px 10px; font-weight: bold;
+            }
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        # Header Row
+        top_row = QHBoxLayout()
+        self.header_lbl = QLabel("STASH GALLERY (0)")
+        self.header_lbl.setStyleSheet("color: #ffb347; font-size: 14px; font-weight: bold; letter-spacing: 2px;")
+        top_row.addWidget(self.header_lbl)
+        top_row.addStretch()
+
+        layout_lbl = QLabel("Layout:")
+        layout_lbl.setStyleSheet("color: #a9b1d6; font-size: 11px;")
+        top_row.addWidget(layout_lbl)
+
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItems(["One image per page", "Compact sheet"])
+        top_row.addWidget(self.layout_combo)
+        layout.addLayout(top_row)
+
+        hint_lbl = QLabel("Drag thumbnails to reorder  •  Uncheck to skip  •  Press Delete to remove")
+        hint_lbl.setStyleSheet("color: #7c859e; font-size: 10px;")
+        layout.addWidget(hint_lbl)
+
+        # Drag-and-Drop Thumbnail Grid
+        # Drag-and-Drop Thumbnail Grid
+        self.list_widget = ReorderableListWidget(on_reorder=self.update_order_labels)
+        layout.addWidget(self.list_widget)
+
+        # Action Buttons
+        btn_row = QHBoxLayout()
+        self.remove_btn = QPushButton("REMOVE SELECTED")
+        self.remove_btn.clicked.connect(self.remove_selected)
+
+        self.clear_btn = QPushButton("CLEAR STASH")
+        self.clear_btn.setStyleSheet(self.clear_btn.styleSheet() + "QPushButton:hover { border-color: #ff6b6b; color: #ff6b6b; }")
+        self.clear_btn.clicked.connect(self.clear_stash)
+
+        self.pdf_btn = QPushButton("EXPORT PDF")
+        self.pdf_btn.setStyleSheet("background-color: #1e3a2f; color: #10b981; border: 2px solid #10b981; border-radius: 8px; padding: 7px 14px; font-weight: bold;")
+        self.pdf_btn.clicked.connect(self.export_pdf)
+
+        self.docx_btn = QPushButton("EXPORT DOCX")
+        self.docx_btn.setStyleSheet("background-color: #1e2d4a; color: #60a5fa; border: 2px solid #60a5fa; border-radius: 8px; padding: 7px 14px; font-weight: bold;")
+        self.docx_btn.clicked.connect(self.export_docx)
+
+        btn_row.addWidget(self.remove_btn)
+        btn_row.addWidget(self.clear_btn)
+        btn_row.addStretch()
+        btn_row.addWidget(self.pdf_btn)
+        btn_row.addWidget(self.docx_btn)
+        layout.addLayout(btn_row)
+
+    def refresh_gallery(self):
+        # Preserve current order & check states for already-loaded items
+        existing_paths = set()
+        for i in range(self.list_widget.count() - 1, -1, -1):
+            item = self.list_widget.item(i)
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if not os.path.exists(path):
+                self.list_widget.takeItem(i)
+            else:
+                existing_paths.add(path)
+
+        files = sorted(
+            f for f in os.listdir(self.parent_orb.stash_dir)
+            if f.lower().endswith(".png")
+        )
+        for fname in files:
+            fpath = os.path.join(self.parent_orb.stash_dir, fname)
+            if fpath in existing_paths:
+                continue
+            pix = QPixmap(fpath).scaled(
+                150, 105,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+            item = QListWidgetItem(QIcon(pix), fname.replace("stash_", "").replace(".png", ""))
+            item.setData(Qt.ItemDataRole.UserRole, fpath)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked)
+            self.list_widget.addItem(item)
+
+        self.update_order_labels()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Delete:
+            self.remove_selected()
+        elif event.key() == Qt.Key.Key_Escape:
+            self.hide()
+
+    def remove_selected(self):
+        for item in self.list_widget.selectedItems():
+            fpath = item.data(Qt.ItemDataRole.UserRole)
+            if os.path.exists(fpath):
+                try:
+                    os.remove(fpath)
+                except OSError:
+                    pass
+            self.list_widget.takeItem(self.list_widget.row(item))
+        self.update_order_labels()
+
+    def clear_stash(self):
+        if self.list_widget.count() == 0:
+            return
+        reply = QMessageBox.question(
+            self, "Clear Stash", "Delete all stashed screenshots?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            for f in os.listdir(self.parent_orb.stash_dir):
+                if f.lower().endswith(".png"):
+                    try:
+                        os.remove(os.path.join(self.parent_orb.stash_dir, f))
+                    except OSError:
+                        pass
+            self.list_widget.clear()
+            self.header_lbl.setText("STASH GALLERY (0)")
+
+    def get_checked_paths(self):
+        paths = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item.checkState() == Qt.CheckState.Checked:
+                path = item.data(Qt.ItemDataRole.UserRole)
+                if os.path.exists(path):
+                    paths.append(path)
+        return paths
+
+    def export_pdf(self):
+        paths = self.get_checked_paths()
+        if not paths:
+            QMessageBox.information(self, "Nothing Selected", "Check at least one image to export.")
+            return
+
+        out_path, _ = QFileDialog.getSaveFileName(self, "Save Stash as PDF", "study_stash.pdf", "PDF Files (*.pdf)")
+        if not out_path:
+            return
+
+        writer = QPdfWriter(out_path)
+        writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        writer.setResolution(150)
+        writer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter)
+
+        painter = QPainter(writer)
+        page_w = writer.width()
+        page_h = writer.height()
+        compact = (self.layout_combo.currentText() == "Compact sheet")
+
+        cursor_y = 0
+        gap = 30
+
+        for idx, img_path in enumerate(paths):
+            img = QImage(img_path)
+            if img.isNull():
+                continue
+
+            # Never upscale tiny snips; only scale down if larger than page bounds
+            scale = min(1.0, page_w / img.width(), page_h / img.height())
+            draw_w = int(img.width() * scale)
+            draw_h = int(img.height() * scale)
+
+            if not compact:
+                if idx > 0:
+                    writer.newPage()
+                x = (page_w - draw_w) // 2
+                y = (page_h - draw_h) // 2
+                painter.drawImage(QRect(x, y, draw_w, draw_h), img)
+            else:
+                if cursor_y > 0 and (cursor_y + draw_h > page_h):
+                    writer.newPage()
+                    cursor_y = 0
+                x = (page_w - draw_w) // 2
+                painter.drawImage(QRect(x, cursor_y, draw_w, draw_h), img)
+                cursor_y += draw_h + gap
+
+        painter.end()
+        self.parent_orb.bot.speak("PDF Ready! òwó")
+        QMessageBox.information(self, "Export Complete", f"Saved PDF to:\n{out_path}")
+
+    def export_docx(self):
+        try:
+            from docx import Document
+            from docx.shared import Inches
+        except ImportError:
+            QMessageBox.warning(
+                self, "Missing Library",
+                "DOCX export requires python-docx.\nRun this in your terminal:\n\npip install python-docx"
+            )
+            return
+
+        paths = self.get_checked_paths()
+        if not paths:
+            QMessageBox.information(self, "Nothing Selected", "Check at least one image to export.")
+            return
+
+        out_path, _ = QFileDialog.getSaveFileName(self, "Save Stash as DOCX", "study_stash.docx", "Word Documents (*.docx)")
+        if not out_path:
+            return
+
+        doc = Document()
+        compact = (self.layout_combo.currentText() == "Compact sheet")
+        max_width_in = 6.5
+
+        for idx, img_path in enumerate(paths):
+            img = QImage(img_path)
+            if img.isNull():
+                continue
+
+            # Keep small snips at native size (assuming ~96 DPI), cap wide ones at 6.5 inches
+            width_in = min(img.width() / 96.0, max_width_in)
+            doc.add_picture(img_path, width=Inches(width_in))
+
+            if not compact and idx < len(paths) - 1:
+                doc.add_page_break()
+
+        doc.save(out_path)
+        self.parent_orb.bot.speak("DOCX Ready! òwó")
+        QMessageBox.information(self, "Export Complete", f"Saved DOCX to:\n{out_path}")
+    
+    def update_order_labels(self):
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            fname = os.path.basename(item.data(Qt.ItemDataRole.UserRole))
+            short_ts = fname.replace("stash_", "").replace(".png", "")[-10:]
+            item.setText(f"#{i + 1}  {short_ts}")
+        self.header_lbl.setText(f"STASH GALLERY ({self.list_widget.count()})")
+
+          
+
 if __name__ == '__main__':
     app = QApplication(sys.argv)
-    if os.path.exists("icon.ico"): app.setWindowIcon(QIcon("icon.ico"))
+    if os.path.exists("icon.ico"):
+        app.setWindowIcon(QIcon("icon.ico"))
     widget = LofiOrb()
+    hotkey_filter = GlobalHotkeyFilter(widget)
+    widget.hotkey_filter = hotkey_filter
+    app.installNativeEventFilter(hotkey_filter)
     widget.show()
     sys.exit(app.exec())
