@@ -6,14 +6,20 @@ import sqlite3
 import calendar
 import ctypes
 import ctypes.wintypes
+import json
+import os
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta
 from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QHBoxLayout,
-    QListWidget, QListWidgetItem, QFileDialog, QComboBox, QMessageBox, QAbstractItemView
+    QListWidget, QListWidgetItem, QFileDialog, QComboBox, QMessageBox,
+    QAbstractItemView, QSystemTrayIcon, QMenu, QDialog, QLineEdit,
+    QFormLayout, QScrollArea
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QTime, QPoint, QVariantAnimation, QRectF, QUrl, QRect, QSize,
-    QAbstractNativeEventFilter, QMarginsF
+    QAbstractNativeEventFilter, QMarginsF, QObject, QThread, pyqtSignal
 )
 from PyQt6.QtGui import (
     QPainter, QColor, QPen, QBrush, QPainterPath, QIcon, QGuiApplication, QPolygon,
@@ -27,7 +33,8 @@ class LofiOrb(QWidget):
         
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        
+        self.room_manager_dialog = None
+        self.leaderboard_dialog = None
         self.size = 350
         self.mini_size = 140
         self.current_window_size = self.size
@@ -69,6 +76,15 @@ class LofiOrb(QWidget):
         self.basement_offset = 0.0
         
         self.init_db()
+
+        base_dir = os.path.dirname(os.path.abspath(self.db_path))
+        self.friend_sync = FriendSyncClient(base_dir, self)
+        self.friend_sync.sync_error.connect(lambda err: print(f"[FriendSync] {err}"))
+
+        self.sync_timer = QTimer(self)
+        self.sync_timer.timeout.connect(self.trigger_friend_sync)
+        self.sync_timer.start(90_000)
+        QTimer.singleShot(1500, self.trigger_friend_sync)
         
         # Animations
         self.focus_anim = QVariantAnimation(self)
@@ -226,6 +242,11 @@ class LofiOrb(QWidget):
         stats_lbl.setStyleSheet("color: #10b981; font-size: 11px; font-weight: bold; letter-spacing: 1px;")
         stats_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(stats_lbl)
+
+        squad_btn = self.create_button("SQUADS", self.open_friend_leaderboard)
+        squad_btn.setFixedWidth(90)
+        layout.addSpacing(6)
+        layout.addWidget(squad_btn, alignment=Qt.AlignmentFlag.AlignHCenter)
         
         layout.addStretch()
 
@@ -650,9 +671,11 @@ class LofiOrb(QWidget):
                     if self.is_focus_mode:
                         self.add_focus_minutes(int(self.total_pomo_time // 60))
                         self.update_garden_data() 
-                        
+                        self.trigger_friend_sync()
+
                     if self.is_mini_mode: self.toggle_mini_mode()
                     self.is_focus_mode = not self.is_focus_mode
+                    self.trigger_friend_sync()
                     self.total_pomo_time = self.focus_duration if self.is_focus_mode else self.rest_duration
                     self.pomo_time_left = self.total_pomo_time
                     
@@ -681,6 +704,7 @@ class LofiOrb(QWidget):
             self.bot.speak("Let's go! òwó")
             
         self.trigger_focus_animation()
+        self.trigger_friend_sync()
 
     def reset_pomo(self, *args):
         try:
@@ -700,6 +724,7 @@ class LofiOrb(QWidget):
             self.pomo_status.setText("FOCUS")
             self.pomo_status.setStyleSheet("color: #ff6b6b; font-size: 24px; font-weight: bold; letter-spacing: 4px;")
             self.bot.is_focusing = True # Reset bot eye to red
+            self.trigger_friend_sync()
             self.update_pomo_label()
             self.trigger_focus_animation()
             self.update()
@@ -1244,11 +1269,56 @@ class LofiOrb(QWidget):
         self.player.stop()
         self.clock_timer.stop()
         self.particle_timer.stop()
+        if hasattr(self, "sync_timer"):
+            self.sync_timer.stop()
         self.bot.hide()
         self.conn.close()
         QApplication.quit()
         event.accept()
 
+    def get_total_focus_minutes(self) -> int:
+        row = self.cursor.execute("SELECT COALESCE(SUM(minutes), 0) FROM daily_focus").fetchone()
+        return int(row[0]) if row else 0
+
+    def get_current_study_status(self) -> str:
+        if not self.is_pomo_running:
+            return "IDLE"
+        return "FOCUS" if self.is_focus_mode else "REST"
+
+    def trigger_friend_sync(self):
+        if not hasattr(self, "friend_sync") or not self.friend_sync:
+            return
+        logical_date = self.get_current_logical_date()
+        today_str = logical_date.strftime("%Y-%m-%d")
+        today_mins = self.get_minutes_for_date(logical_date)
+        total_mins = self.get_total_focus_minutes()
+        self.friend_sync.sync_all_rooms(
+            logical_date_str=today_str,
+            today_mins=today_mins,
+            total_mins=total_mins,
+            status=self.get_current_study_status(),
+        )
+    def open_room_manager(self):
+        if self.room_manager_dialog is None:
+            self.room_manager_dialog = RoomManagerDialog(self, self)
+            self.room_manager_dialog.rooms_changed.connect(self._on_rooms_changed)
+        self.room_manager_dialog._refresh_rooms_list()
+        self.room_manager_dialog.show()
+        self.room_manager_dialog.raise_()
+        self.room_manager_dialog.activateWindow()
+
+    def open_friend_leaderboard(self):
+        if self.leaderboard_dialog is None:
+            self.leaderboard_dialog = FriendLeaderboardDialog(self, self)
+        self.leaderboard_dialog.refresh_room_dropdown()
+        self.leaderboard_dialog.show()
+        self.leaderboard_dialog.raise_()
+        self.leaderboard_dialog.activateWindow()
+        self.trigger_friend_sync()
+
+    def _on_rooms_changed(self):
+        if self.leaderboard_dialog is not None:
+            self.leaderboard_dialog.refresh_room_dropdown()
 
 from PyQt6.QtCore import QRect, QSize
 
@@ -2230,7 +2300,381 @@ class StashGallery(QWidget):
             item.setText(f"#{i + 1}  {short_ts}")
         self.header_lbl.setText(f"STASH GALLERY ({self.list_widget.count()})")
 
-          
+class _RpcRequestThread(QThread):
+    finished_payload = pyqtSignal(dict)
+
+    def __init__(self, url: str, api_key: str, payload: dict, parent=None):
+        super().__init__(parent)
+        self.url = url
+        self.api_key = api_key
+        self.payload = payload
+
+    def run(self):
+        body = json.dumps(self.payload).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "apikey": self.api_key,
+            "Authorization": f"Bearer {self.api_key}",
+        }
+        req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = resp.read().decode("utf-8")
+                parsed = json.loads(raw) if raw else {}
+                if isinstance(parsed, dict):
+                    self.finished_payload.emit(parsed)
+                else:
+                    self.finished_payload.emit({"ok": True, "data": parsed})
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read().decode("utf-8")
+            except Exception:
+                pass
+            self.finished_payload.emit({"ok": False, "error": f"HTTP {e.code}: {err_body or e.reason}"})
+        except Exception as e:
+            self.finished_payload.emit({"ok": False, "error": str(e)})
+
+
+class FriendSyncClient(QObject):
+    boards_updated = pyqtSignal(dict, list)   # boards_dict, rejected_rooms_list
+    join_result = pyqtSignal(bool, str, str)  # ok, room_code, message
+    sync_error = pyqtSignal(str)
+
+    def __init__(self, base_dir: str, parent=None):
+        super().__init__(parent)
+        self.config_path = os.path.join(base_dir, "sync_config.json")
+        self._active_threads = []
+        self.config = self.load_config()
+
+    def load_config(self) -> dict:
+        default_cfg = {
+            "enabled": False,
+            "supabase_url": "",
+            "supabase_anon_key": "",
+            "username": "",
+            "rooms": [],
+        }
+        if not os.path.exists(self.config_path):
+            return default_cfg
+        try:
+            with open(self.config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                return default_cfg
+            merged = dict(default_cfg)
+            merged.update(data)
+            if not isinstance(merged.get("rooms"), list):
+                merged["rooms"] = []
+            return merged
+        except Exception:
+            return default_cfg
+
+    def save_config(self):
+        with open(self.config_path, "w", encoding="utf-8") as f:
+            json.dump(self.config, f, indent=2)
+
+    def is_configured(self) -> bool:
+        url = (self.config.get("supabase_url") or "").strip().rstrip("/")
+        key = (self.config.get("supabase_anon_key") or "").strip()
+        user = (self.config.get("username") or "").strip()
+        return bool(self.config.get("enabled") and url and key and user)
+
+    def _rpc_url(self, fn_name: str) -> str:
+        base = (self.config.get("supabase_url") or "").strip().rstrip("/")
+        return f"{base}/rest/v1/rpc/{fn_name}"
+
+    def _start_thread(self, fn_name: str, payload: dict, slot):
+        key = (self.config.get("supabase_anon_key") or "").strip()
+        worker = _RpcRequestThread(self._rpc_url(fn_name), key, payload, self)
+        self._active_threads.append(worker)
+
+        def _cleanup_and_forward(result: dict):
+            if worker in self._active_threads:
+                self._active_threads.remove(worker)
+            worker.deleteLater()
+            slot(result)
+
+        worker.finished_payload.connect(_cleanup_and_forward)
+        worker.start()
+
+    def join_or_create_room(self, room_code: str, password: str, username: str,
+                            logical_date_str: str, today_mins: int, total_mins: int, status: str):
+        clean_code = (room_code or "").strip().upper()
+        clean_user = (username or "").strip()
+        if not (self.config.get("supabase_url") or "").strip() or not (self.config.get("supabase_anon_key") or "").strip():
+            self.join_result.emit(False, clean_code, "Missing supabase_url or supabase_anon_key in sync_config.json.")
+            return
+        if not clean_code or not clean_user or not password:
+            self.join_result.emit(False, clean_code, "Username, room code, and password are required.")
+            return
+
+        self.config["username"] = clean_user
+        self.config["enabled"] = True
+
+        payload = {
+            "p_room_code": clean_code,
+            "p_password": password,
+            "p_username": clean_user,
+            "p_logical_date": logical_date_str,
+            "p_today_mins": int(today_mins),
+            "p_total_mins": int(total_mins),
+            "p_status": status,
+        }
+
+        def _on_joined(res: dict):
+            if res.get("ok"):
+                rooms = [r for r in self.config.get("rooms", []) if (r.get("code") or "").upper() != clean_code]
+                rooms.append({"code": clean_code, "password": password})
+                self.config["rooms"] = rooms
+                self.save_config()
+                self.join_result.emit(True, clean_code, f"Joined room {clean_code}.")
+            else:
+                self.join_result.emit(False, clean_code, res.get("error") or "Could not join room.")
+
+        self._start_thread("join_or_create_room", payload, _on_joined)
+
+    def sync_all_rooms(self, logical_date_str: str, today_mins: int, total_mins: int, status: str):
+        if not self.is_configured():
+            return
+        rooms = self.config.get("rooms", [])
+        if not rooms:
+            self.boards_updated.emit({}, [])
+            return
+
+        payload = {
+            "p_rooms": rooms,
+            "p_username": self.config["username"].strip(),
+            "p_logical_date": logical_date_str,
+            "p_today_mins": int(today_mins),
+            "p_total_mins": int(total_mins),
+            "p_status": status,
+        }
+
+        def _on_synced(res: dict):
+            if res.get("ok"):
+                boards = res.get("boards") or {}
+                rejected = res.get("rejected_rooms") or []
+                self.boards_updated.emit(boards, rejected)
+            else:
+                self.sync_error.emit(res.get("error") or "Sync failed.")
+
+        self._start_thread("sync_and_get_boards", payload, _on_synced)
+
+class RoomManagerDialog(QDialog):
+    rooms_changed = pyqtSignal()
+
+    def __init__(self, orb, parent=None):
+        super().__init__(parent)
+        self.orb = orb
+        self.sync_client = orb.friend_sync
+        self.setWindowTitle("Study Rooms & Squads")
+        self.setMinimumWidth(380)
+
+        layout = QVBoxLayout(self)
+
+        form = QFormLayout()
+        self.username_input = QLineEdit(self.sync_client.config.get("username", ""))
+        self.username_input.setPlaceholderText("Your display name")
+
+        self.room_code_input = QLineEdit()
+        self.room_code_input.setPlaceholderText("e.g. HOSTEL_A or PROJECT_B")
+
+        self.password_input = QLineEdit()
+        self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.password_input.setPlaceholderText("Room password (creates room if new)")
+
+        form.addRow("Username:", self.username_input)
+        form.addRow("Room Code:", self.room_code_input)
+        form.addRow("Password:", self.password_input)
+        layout.addLayout(form)
+
+        btn_row = QHBoxLayout()
+        self.join_btn = QPushButton("Join / Create Room")
+        self.join_btn.clicked.connect(self._on_join_clicked)
+        btn_row.addWidget(self.join_btn)
+        layout.addLayout(btn_row)
+
+        self.status_label = QLabel("")
+        self.status_label.setWordWrap(True)
+        layout.addWidget(self.status_label)
+
+        layout.addWidget(QLabel("Joined Rooms:"))
+        self.rooms_list = QListWidget()
+        layout.addWidget(self.rooms_list)
+
+        remove_row = QHBoxLayout()
+        self.remove_btn = QPushButton("Leave Selected Room")
+        self.remove_btn.clicked.connect(self._on_remove_clicked)
+        remove_row.addStretch()
+        remove_row.addWidget(self.remove_btn)
+        layout.addLayout(remove_row)
+
+        self.sync_client.join_result.connect(self._on_join_result)
+        self._refresh_rooms_list()
+
+    def _refresh_rooms_list(self):
+        self.rooms_list.clear()
+        for r in self.sync_client.config.get("rooms", []):
+            code = (r.get("code") or "").strip().upper()
+            if code:
+                self.rooms_list.addItem(code)
+
+    def _on_join_clicked(self):
+        code = self.room_code_input.text().strip().upper()
+        pwd = self.password_input.text()
+        user = self.username_input.text().strip()
+
+        self.join_btn.setEnabled(False)
+        self.status_label.setText("Verifying room credentials...")
+
+        logical_date = self.orb.get_current_logical_date()
+        self.sync_client.join_or_create_room(
+            room_code=code,
+            password=pwd,
+            username=user,
+            logical_date_str=logical_date.strftime("%Y-%m-%d"),
+            today_mins=self.orb.get_minutes_for_date(logical_date),
+            total_mins=self.orb.get_total_focus_minutes(),
+            status=self.orb.get_current_study_status(),
+        )
+
+    def _on_join_result(self, ok: bool, room_code: str, message: str):
+        self.join_btn.setEnabled(True)
+        self.status_label.setText(message)
+        if ok:
+            self.room_code_input.clear()
+            self.password_input.clear()
+            self._refresh_rooms_list()
+            self.rooms_changed.emit()
+            self.orb.trigger_friend_sync()
+
+    def _on_remove_clicked(self):
+        item = self.rooms_list.currentItem()
+        if not item:
+            return
+        target_code = item.text().strip().upper()
+        remaining = [
+            r for r in self.sync_client.config.get("rooms", [])
+            if (r.get("code") or "").strip().upper() != target_code
+        ]
+        self.sync_client.config["rooms"] = remaining
+        self.sync_client.save_config()
+        self._refresh_rooms_list()
+        self.status_label.setText(f"Removed {target_code} locally.")
+        self.rooms_changed.emit()
+
+
+class FriendLeaderboardDialog(QDialog):
+    def __init__(self, orb, parent=None):
+        super().__init__(parent)
+        self.orb = orb
+        self.sync_client = orb.friend_sync
+        self.latest_boards = {}
+
+        self.setWindowTitle("Friend Study Leaderboard")
+        self.setMinimumSize(420, 440)
+
+        layout = QVBoxLayout(self)
+
+        top_bar = QHBoxLayout()
+        top_bar.addWidget(QLabel("Room:"))
+        self.room_combo = QComboBox()
+        self.room_combo.currentTextChanged.connect(self._render_selected_room)
+        top_bar.addWidget(self.room_combo, 1)
+
+        self.sync_now_btn = QPushButton("Sync Now")
+        self.sync_now_btn.clicked.connect(self._on_sync_now)
+        top_bar.addWidget(self.sync_now_btn)
+
+        self.manage_btn = QPushButton("Rooms")
+        self.manage_btn.clicked.connect(self.orb.open_room_manager)
+        top_bar.addWidget(self.manage_btn)
+        layout.addLayout(top_bar)
+
+        self.info_label = QLabel("Waiting for sync...")
+        self.info_label.setWordWrap(True)
+        layout.addWidget(self.info_label)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.board_container = QWidget()
+        self.board_layout = QVBoxLayout(self.board_container)
+        self.board_layout.addStretch()
+        scroll.setWidget(self.board_container)
+        layout.addWidget(scroll, 1)
+
+        self.sync_client.boards_updated.connect(self.update_boards)
+        self.sync_client.sync_error.connect(self._on_sync_error)
+
+        self.refresh_room_dropdown()
+
+    def refresh_room_dropdown(self):
+        current = self.room_combo.currentText()
+        codes = [
+            (r.get("code") or "").strip().upper()
+            for r in self.sync_client.config.get("rooms", [])
+            if (r.get("code") or "").strip()
+        ]
+        self.room_combo.blockSignals(True)
+        self.room_combo.clear()
+        self.room_combo.addItems(codes)
+        if current and current in codes:
+            self.room_combo.setCurrentText(current)
+        self.room_combo.blockSignals(False)
+        self._render_selected_room(self.room_combo.currentText())
+
+    def _on_sync_now(self):
+        self.info_label.setText("Syncing with Supabase...")
+        self.orb.trigger_friend_sync()
+
+    def _on_sync_error(self, err: str):
+        self.info_label.setText(f"Sync issue (offline/error): {err}")
+
+    def update_boards(self, boards: dict, rejected_rooms: list):
+        self.latest_boards = boards or {}
+        self.refresh_room_dropdown()
+        if rejected_rooms:
+            self.info_label.setText(
+                f"Synced. Password rejected for: {', '.join(rejected_rooms)}"
+            )
+        else:
+            self.info_label.setText("Synced across joined rooms.")
+
+    def _clear_board_rows(self):
+        while self.board_layout.count() > 1:
+            item = self.board_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+    def _render_selected_room(self, room_code: str):
+        self._clear_board_rows()
+        code = (room_code or "").strip().upper()
+        if not code:
+            empty = QLabel("No rooms joined yet. Click 'Rooms' to join or create one.")
+            self.board_layout.insertWidget(0, empty)
+            return
+
+        members = self.latest_boards.get(code, [])
+        if not members:
+            empty = QLabel(f"No members shown for {code} yet. Click 'Sync Now'.")
+            self.board_layout.insertWidget(0, empty)
+            return
+
+        for idx, m in enumerate(members, start=1):
+            name = m.get("username", "Unknown")
+            today_m = m.get("today_mins", 0)
+            total_m = m.get("total_mins", 0)
+            status = m.get("status", "IDLE")
+            online = bool(m.get("online", False))
+            dot = "●" if online else "○"
+
+            row_text = (
+                f"#{idx}  {dot} {name}  —  {today_m}m today  ({total_m}m total)  [{status}]"
+            )
+            lbl = QLabel(row_text)
+            lbl.setStyleSheet("padding: 6px 4px; font-size: 13px;")
+            self.board_layout.insertWidget(self.board_layout.count() - 1, lbl)
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)

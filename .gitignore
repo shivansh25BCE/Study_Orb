@@ -11,3 +11,5 @@ dist/
 # Database (Keeps your personal focus time private)
 zen_garden.db
 stash_cache/
+*.code-workspace
+sync_config.json
