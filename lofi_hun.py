@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QHBoxLayout,
     QListWidget, QListWidgetItem, QFileDialog, QComboBox, QMessageBox,
     QAbstractItemView, QSystemTrayIcon, QMenu, QDialog, QLineEdit,
-    QFormLayout, QScrollArea
+    QFormLayout, QScrollArea, QFrame, QProgressBar
 )
 from PyQt6.QtCore import (
     Qt, QTimer, QTime, QPoint, QVariantAnimation, QRectF, QUrl, QRect, QSize,
@@ -27,10 +27,15 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QSoundEffect
 
+def get_app_icon() -> QIcon:
+    base_dir = sys._MEIPASS if hasattr(sys, "_MEIPASS") else os.path.dirname(os.path.abspath(__file__))
+    icon_path = os.path.join(base_dir, "icon.ico")
+    return QIcon(icon_path) if os.path.exists(icon_path) else QIcon()
+
 class LofiOrb(QWidget):
     def __init__(self):
         super().__init__()
-        
+        self.setWindowIcon(get_app_icon())
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.room_manager_dialog = None
@@ -1325,6 +1330,7 @@ from PyQt6.QtCore import QRect, QSize
 class PinnedSnip(QWidget):
     def __init__(self, pixmap, pos, dpr=1.0, parent_orb=None):
         super().__init__()
+        self.setWindowIcon(get_app_icon())
         self.parent_orb = parent_orb
         self.original_pixmap = pixmap
         self.dpr = dpr
@@ -1408,6 +1414,7 @@ class PinnedSnip(QWidget):
 class SnipOverlay(QWidget):
     def __init__(self, parent_orb, mode="PIN"):
         super().__init__()
+        self.setWindowIcon(get_app_icon())
         self.parent_orb = parent_orb
         self.mode = mode
         self.start_pos = QPoint()
@@ -2049,6 +2056,7 @@ class StashGallery(QWidget):
         self.parent_orb = parent_orb
         self.setWindowTitle("Lofi Hun — Stash Gallery")
         self.resize(680, 480)
+        self.setWindowIcon(get_app_icon())
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet("""
             QWidget { background-color: #141419; color: #e2e8f0; font-family: 'Consolas'; }
@@ -2466,45 +2474,147 @@ class RoomManagerDialog(QDialog):
 
     def __init__(self, orb, parent=None):
         super().__init__(parent)
+        self.setWindowIcon(get_app_icon())
         self.orb = orb
         self.sync_client = orb.friend_sync
-        self.setWindowTitle("Study Rooms & Squads")
-        self.setMinimumWidth(380)
+        self.setWindowTitle("Lofi Hun — Study Rooms")
+        self.setMinimumWidth(400)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #141419;
+                color: #e2e8f0;
+                font-family: 'Consolas';
+            }
+            QLabel {
+                color: #a9b1d6;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QLineEdit {
+                background-color: #1b1b24;
+                color: #ffb347;
+                border: 2px solid #2e2e3d;
+                border-radius: 8px;
+                padding: 7px 10px;
+                font-family: 'Consolas';
+                font-size: 12px;
+            }
+            QLineEdit:focus {
+                border: 2px solid #ffb347;
+            }
+            QListWidget {
+                background-color: #1b1b24;
+                border: 2px solid #2e2e3d;
+                border-radius: 8px;
+                padding: 6px;
+                color: #e2e8f0;
+                font-size: 12px;
+            }
+            QListWidget::item {
+                background-color: #242430;
+                border: 1px solid #343446;
+                border-radius: 6px;
+                padding: 8px 10px;
+                margin: 3px 0px;
+            }
+            QListWidget::item:selected {
+                border: 2px solid #ffb347;
+                color: #ffb347;
+                background-color: #2a2a38;
+            }
+            QPushButton {
+                background-color: #2a2a35;
+                color: #a9b1d6;
+                border: 2px solid #444;
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-family: 'Consolas';
+                font-weight: bold;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                border-color: #ffb347;
+                color: #ffb347;
+            }
+        """)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(12)
+
+        header = QLabel("STUDY ROOMS & SQUADS")
+        header.setStyleSheet("color: #ffb347; font-size: 14px; font-weight: bold; letter-spacing: 2px;")
+        layout.addWidget(header)
 
         form = QFormLayout()
+        form.setSpacing(8)
         self.username_input = QLineEdit(self.sync_client.config.get("username", ""))
         self.username_input.setPlaceholderText("Your display name")
 
         self.room_code_input = QLineEdit()
-        self.room_code_input.setPlaceholderText("e.g. HOSTEL_A or PROJECT_B")
+        self.room_code_input.setPlaceholderText("e.g. ROOM_A or HOSTEL_SQUAD")
 
         self.password_input = QLineEdit()
         self.password_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.password_input.setPlaceholderText("Room password (creates room if new)")
+        self.password_input.setPlaceholderText("Room password (creates if new)")
 
-        form.addRow("Username:", self.username_input)
-        form.addRow("Room Code:", self.room_code_input)
-        form.addRow("Password:", self.password_input)
+        form.addRow("USERNAME", self.username_input)
+        form.addRow("ROOM CODE", self.room_code_input)
+        form.addRow("PASSWORD", self.password_input)
         layout.addLayout(form)
 
-        btn_row = QHBoxLayout()
-        self.join_btn = QPushButton("Join / Create Room")
+        self.join_btn = QPushButton("JOIN / CREATE ROOM")
+        self.join_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.join_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #1e3a2f;
+                color: #10b981;
+                border: 2px solid #10b981;
+                border-radius: 8px;
+                padding: 8px 14px;
+                font-weight: bold;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background-color: #25493b;
+                color: #34d399;
+                border-color: #34d399;
+            }
+        """)
         self.join_btn.clicked.connect(self._on_join_clicked)
-        btn_row.addWidget(self.join_btn)
-        layout.addLayout(btn_row)
+        layout.addWidget(self.join_btn)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("color: #88a38c; font-size: 11px; font-weight: normal;")
         layout.addWidget(self.status_label)
 
-        layout.addWidget(QLabel("Joined Rooms:"))
+        joined_lbl = QLabel("JOINED ROOMS")
+        joined_lbl.setStyleSheet("color: #a9b1d6; font-size: 11px; letter-spacing: 1px; margin-top: 4px;")
+        layout.addWidget(joined_lbl)
+
         self.rooms_list = QListWidget()
         layout.addWidget(self.rooms_list)
 
         remove_row = QHBoxLayout()
-        self.remove_btn = QPushButton("Leave Selected Room")
+        self.remove_btn = QPushButton("LEAVE SELECTED")
+        self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #2a2a35;
+                color: #a9b1d6;
+                border: 2px solid #444;
+                border-radius: 8px;
+                padding: 7px 14px;
+                font-weight: bold;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                border-color: #ff6b6b;
+                color: #ff6b6b;
+            }
+        """)
         self.remove_btn.clicked.connect(self._on_remove_clicked)
         remove_row.addStretch()
         remove_row.addWidget(self.remove_btn)
@@ -2518,7 +2628,7 @@ class RoomManagerDialog(QDialog):
         for r in self.sync_client.config.get("rooms", []):
             code = (r.get("code") or "").strip().upper()
             if code:
-                self.rooms_list.addItem(code)
+                self.rooms_list.addItem(f"✦  {code}")
 
     def _on_join_clicked(self):
         code = self.room_code_input.text().strip().upper()
@@ -2526,6 +2636,7 @@ class RoomManagerDialog(QDialog):
         user = self.username_input.text().strip()
 
         self.join_btn.setEnabled(False)
+        self.status_label.setStyleSheet("color: #ffb347; font-size: 11px;")
         self.status_label.setText("Verifying room credentials...")
 
         logical_date = self.orb.get_current_logical_date()
@@ -2541,6 +2652,8 @@ class RoomManagerDialog(QDialog):
 
     def _on_join_result(self, ok: bool, room_code: str, message: str):
         self.join_btn.setEnabled(True)
+        color = "#10b981" if ok else "#ff6b6b"
+        self.status_label.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.status_label.setText(message)
         if ok:
             self.room_code_input.clear()
@@ -2553,7 +2666,7 @@ class RoomManagerDialog(QDialog):
         item = self.rooms_list.currentItem()
         if not item:
             return
-        target_code = item.text().strip().upper()
+        target_code = item.text().replace("✦", "").strip().upper()
         remaining = [
             r for r in self.sync_client.config.get("rooms", [])
             if (r.get("code") or "").strip().upper() != target_code
@@ -2561,45 +2674,146 @@ class RoomManagerDialog(QDialog):
         self.sync_client.config["rooms"] = remaining
         self.sync_client.save_config()
         self._refresh_rooms_list()
-        self.status_label.setText(f"Removed {target_code} locally.")
+        self.status_label.setStyleSheet("color: #a9b1d6; font-size: 11px;")
+        self.status_label.setText(f"Left {target_code} locally.")
         self.rooms_changed.emit()
 
 
 class FriendLeaderboardDialog(QDialog):
     def __init__(self, orb, parent=None):
         super().__init__(parent)
+        self.setWindowIcon(get_app_icon())  
         self.orb = orb
         self.sync_client = orb.friend_sync
         self.latest_boards = {}
 
-        self.setWindowTitle("Friend Study Leaderboard")
-        self.setMinimumSize(420, 440)
+        self.setWindowTitle("Lofi Hun — Squad Leaderboard")
+        self.setMinimumSize(460, 490)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        self.setStyleSheet("""
+            QDialog {
+                background-color: #141419;
+                color: #e2e8f0;
+                font-family: 'Consolas';
+            }
+            QComboBox {
+                background-color: #242430;
+                color: #ffb347;
+                border: 2px solid #3a3a4d;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-family: 'Consolas';
+                font-weight: bold;
+                font-size: 12px;
+            }
+            QComboBox:hover {
+                border-color: #ffb347;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #1b1b24;
+                color: #ffb347;
+                selection-background-color: #2d2d3d;
+                border: 1px solid #3a3a4d;
+            }
+            QPushButton {
+                background-color: #2a2a35;
+                color: #a9b1d6;
+                border: 2px solid #444;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-family: 'Consolas';
+                font-weight: bold;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                border-color: #ffb347;
+                color: #ffb347;
+            }
+            QScrollArea {
+                background-color: #1b1b24;
+                border: 2px solid #2e2e3d;
+                border-radius: 10px;
+            }
+            QWidget#BoardContainer {
+                background-color: #1b1b24;
+            }
+        """)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        # Header + Controls
+        title_row = QHBoxLayout()
+        title_lbl = QLabel("✦ SQUAD LEADERBOARD")
+        title_lbl.setStyleSheet("color: #ffb347; font-size: 14px; font-weight: bold; letter-spacing: 2px;")
+        title_row.addWidget(title_lbl)
+        title_row.addStretch()
+
+        self.summary_pill = QLabel("0 ACTIVE")
+        self.summary_pill.setStyleSheet("""
+            background-color: #1e2923;
+            color: #88a38c;
+            border: 1px solid #354a3c;
+            border-radius: 10px;
+            padding: 3px 10px;
+            font-size: 10px;
+            font-weight: bold;
+            letter-spacing: 1px;
+        """)
+        title_row.addWidget(self.summary_pill)
+        layout.addLayout(title_row)
 
         top_bar = QHBoxLayout()
-        top_bar.addWidget(QLabel("Room:"))
+        top_bar.setSpacing(8)
+        room_tag = QLabel("ROOM")
+        room_tag.setStyleSheet("color: #7c859e; font-size: 11px; font-weight: bold; letter-spacing: 1px;")
+        top_bar.addWidget(room_tag)
+
         self.room_combo = QComboBox()
         self.room_combo.currentTextChanged.connect(self._render_selected_room)
         top_bar.addWidget(self.room_combo, 1)
 
-        self.sync_now_btn = QPushButton("Sync Now")
+        self.sync_now_btn = QPushButton("↻ SYNC")
+        self.sync_now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_now_btn.setStyleSheet("""
+            QPushButton {
+                background-color: #1e3a2f;
+                color: #10b981;
+                border: 2px solid #10b981;
+                border-radius: 8px;
+                padding: 6px 12px;
+                font-weight: bold;
+                font-size: 11px;
+            }
+            QPushButton:hover {
+                background-color: #25493b;
+                color: #34d399;
+                border-color: #34d399;
+            }
+        """)
         self.sync_now_btn.clicked.connect(self._on_sync_now)
         top_bar.addWidget(self.sync_now_btn)
 
-        self.manage_btn = QPushButton("Rooms")
+        self.manage_btn = QPushButton("⚙ ROOMS")
+        self.manage_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.manage_btn.clicked.connect(self.orb.open_room_manager)
         top_bar.addWidget(self.manage_btn)
         layout.addLayout(top_bar)
 
         self.info_label = QLabel("Waiting for sync...")
         self.info_label.setWordWrap(True)
+        self.info_label.setStyleSheet("color: #7c859e; font-size: 10px;")
         layout.addWidget(self.info_label)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.board_container = QWidget()
+        self.board_container.setObjectName("BoardContainer")
         self.board_layout = QVBoxLayout(self.board_container)
+        self.board_layout.setContentsMargins(10, 10, 10, 10)
+        self.board_layout.setSpacing(8)
         self.board_layout.addStretch()
         scroll.setWidget(self.board_container)
         layout.addWidget(scroll, 1)
@@ -2625,21 +2839,24 @@ class FriendLeaderboardDialog(QDialog):
         self._render_selected_room(self.room_combo.currentText())
 
     def _on_sync_now(self):
+        self.info_label.setStyleSheet("color: #ffb347; font-size: 10px;")
         self.info_label.setText("Syncing with Supabase...")
         self.orb.trigger_friend_sync()
 
     def _on_sync_error(self, err: str):
-        self.info_label.setText(f"Sync issue (offline/error): {err}")
+        self.info_label.setStyleSheet("color: #ff6b6b; font-size: 10px;")
+        self.info_label.setText(f"Sync issue: {err}")
 
     def update_boards(self, boards: dict, rejected_rooms: list):
         self.latest_boards = boards or {}
         self.refresh_room_dropdown()
         if rejected_rooms:
-            self.info_label.setText(
-                f"Synced. Password rejected for: {', '.join(rejected_rooms)}"
-            )
+            self.info_label.setStyleSheet("color: #ff6b6b; font-size: 10px;")
+            self.info_label.setText(f"Password rejected for: {', '.join(rejected_rooms)}")
         else:
-            self.info_label.setText("Synced across joined rooms.")
+            stamp = QTime.currentTime().toString("HH:mm:ss")
+            self.info_label.setStyleSheet("color: #88a38c; font-size: 10px;")
+            self.info_label.setText(f"Synced across joined rooms  •  Last updated {stamp}")
 
     def _clear_board_rows(self):
         while self.board_layout.count() > 1:
@@ -2647,39 +2864,155 @@ class FriendLeaderboardDialog(QDialog):
             if item.widget():
                 item.widget().deleteLater()
 
+    @staticmethod
+    def _fmt_mins(mins: int) -> str:
+        mins = max(0, int(mins))
+        if mins < 60:
+            return f"{mins}m"
+        hrs, rem = divmod(mins, 60)
+        return f"{hrs}h {rem:02d}m" if rem else f"{hrs}h"
+
+    def _build_member_card(self, rank: int, member: dict, max_today: int, my_username: str) -> QFrame:
+        name = member.get("username", "Unknown")
+        today_m = int(member.get("today_mins", 0))
+        total_m = int(member.get("total_mins", 0))
+        status = (member.get("status") or "IDLE").upper()
+        online = bool(member.get("online", False))
+        is_me = (name.strip().lower() == my_username.strip().lower())
+
+        card = QFrame()
+        border_col = "#ffb347" if is_me else "#323244"
+        bg_col = "#282836" if is_me else "#22222e"
+        card.setStyleSheet(f"""
+            QFrame {{
+                background-color: {bg_col};
+                border: 1.5px solid {border_col};
+                border-radius: 10px;
+            }}
+        """)
+
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        # Rank medal / number
+        rank_colors = {1: "#ffb347", 2: "#cbd5e1", 3: "#d97706"}
+        rank_col = rank_colors.get(rank, "#7c859e")
+        rank_lbl = QLabel(f"#{rank}")
+        rank_lbl.setStyleSheet(f"color: {rank_col}; font-size: 14px; font-weight: bold; border: none; background: transparent;")
+        top_row.addWidget(rank_lbl)
+
+        # Online presence dot
+        dot_col = "#10b981" if online else "#52586b"
+        dot_lbl = QLabel("●" if online else "○")
+        dot_lbl.setStyleSheet(f"color: {dot_col}; font-size: 11px; border: none; background: transparent;")
+        top_row.addWidget(dot_lbl)
+
+        # Username (+ YOU tag)
+        display_name = f"{name} (YOU)" if is_me else name
+        name_lbl = QLabel(display_name)
+        name_lbl.setStyleSheet("color: #f1f5f9; font-size: 13px; font-weight: bold; border: none; background: transparent;")
+        top_row.addWidget(name_lbl)
+
+        top_row.addStretch()
+
+        # Status badge pill
+        status_styles = {
+            "FOCUS": ("#ff6b6b", "#381c22", "#6e2b36"),
+            "REST":  ("#10b981", "#163329", "#245947"),
+            "IDLE":  ("#94a3b8", "#252734", "#3b3f52"),
+        }
+        fg, bg, bd = status_styles.get(status, status_styles["IDLE"])
+        status_pill = QLabel(status)
+        status_pill.setStyleSheet(f"""
+            color: {fg};
+            background-color: {bg};
+            border: 1px solid {bd};
+            border-radius: 6px;
+            padding: 2px 8px;
+            font-size: 10px;
+            font-weight: bold;
+            letter-spacing: 1px;
+        """)
+        top_row.addWidget(status_pill)
+        card_layout.addLayout(top_row)
+
+        # Stats row (Today vs All-Time)
+        stats_row = QHBoxLayout()
+        today_lbl = QLabel(f"TODAY: {self._fmt_mins(today_m)}")
+        today_lbl.setStyleSheet("color: #ffb347; font-size: 12px; font-weight: bold; border: none; background: transparent;")
+        stats_row.addWidget(today_lbl)
+
+        stats_row.addStretch()
+
+        lotuses = total_m // 100
+        lotus_txt = f"  •  🪷 {lotuses}" if lotuses > 0 else ""
+        total_lbl = QLabel(f"ALL-TIME: {self._fmt_mins(total_m)}{lotus_txt}")
+        total_lbl.setStyleSheet("color: #88a38c; font-size: 11px; border: none; background: transparent;")
+        stats_row.addWidget(total_lbl)
+        card_layout.addLayout(stats_row)
+
+        # Relative daily progress bar
+        bar = QProgressBar()
+        bar.setTextVisible(False)
+        bar.setFixedHeight(5)
+        bar.setRange(0, max(100, max_today))
+        bar.setValue(min(max(100, max_today), today_m))
+        chunk_col = "#ff6b6b" if status == "FOCUS" else ("#10b981" if today_m >= 100 else "#ffb347")
+        bar.setStyleSheet(f"""
+            QProgressBar {{
+                background-color: #16161e;
+                border: none;
+                border-radius: 2px;
+            }}
+            QProgressBar::chunk {{
+                background-color: {chunk_col};
+                border-radius: 2px;
+            }}
+        """)
+        card_layout.addWidget(bar)
+
+        return card
+
     def _render_selected_room(self, room_code: str):
         self._clear_board_rows()
         code = (room_code or "").strip().upper()
         if not code:
-            empty = QLabel("No rooms joined yet. Click 'Rooms' to join or create one.")
+            self.summary_pill.setText("NO ROOMS")
+            empty = QLabel("No rooms joined yet.\nClick '⚙ ROOMS' above to join or create a study squad.")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet("color: #7c859e; font-size: 12px; padding: 36px 12px;")
             self.board_layout.insertWidget(0, empty)
             return
 
         members = self.latest_boards.get(code, [])
         if not members:
-            empty = QLabel(f"No members shown for {code} yet. Click 'Sync Now'.")
+            self.summary_pill.setText("0 MEMBERS")
+            empty = QLabel(f"No members loaded for {code} yet.\nHit '↻ SYNC' to pull the latest board.")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet("color: #7c859e; font-size: 12px; padding: 36px 12px;")
             self.board_layout.insertWidget(0, empty)
             return
 
-        for idx, m in enumerate(members, start=1):
-            name = m.get("username", "Unknown")
-            today_m = m.get("today_mins", 0)
-            total_m = m.get("total_mins", 0)
-            status = m.get("status", "IDLE")
-            online = bool(m.get("online", False))
-            dot = "●" if online else "○"
+        online_count = sum(1 for m in members if m.get("online"))
+        focus_count = sum(1 for m in members if (m.get("status") or "").upper() == "FOCUS")
+        self.summary_pill.setText(f"{online_count}/{len(members)} ONLINE  •  {focus_count} FOCUSING")
 
-            row_text = (
-                f"#{idx}  {dot} {name}  —  {today_m}m today  ({total_m}m total)  [{status}]"
-            )
-            lbl = QLabel(row_text)
-            lbl.setStyleSheet("padding: 6px 4px; font-size: 13px;")
-            self.board_layout.insertWidget(self.board_layout.count() - 1, lbl)
+        max_today = max((int(m.get("today_mins", 0)) for m in members), default=100)
+        my_username = (self.sync_client.config.get("username") or "").strip()
+
+        for idx, m in enumerate(members, start=1):
+            card = self._build_member_card(idx, m, max_today, my_username)
+            self.board_layout.insertWidget(self.board_layout.count() - 1, card)
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
-    if os.path.exists("icon.ico"):
-        app.setWindowIcon(QIcon("icon.ico"))
+    app_icon = get_app_icon()
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
     widget = LofiOrb()
     hotkey_filter = GlobalHotkeyFilter(widget)
     widget.hotkey_filter = hotkey_filter

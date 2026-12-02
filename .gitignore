@@ -13,3 +13,4 @@ zen_garden.db
 stash_cache/
 *.code-workspace
 sync_config.json
+friend_sync.log
