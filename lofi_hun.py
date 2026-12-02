@@ -1602,12 +1602,12 @@ class BoomBot(QWidget):
         
         self.bubble = SpeechBubble()
         
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        
+        base_dir = sys._MEIPASS if hasattr(sys, "_MEIPASS") else os.path.dirname(os.path.abspath(__file__))
+
         self.sfx_pet = QSoundEffect()
         self.sfx_pet.setSource(QUrl.fromLocalFile(os.path.join(base_dir, "sounds", "petting.wav")))
         self.sfx_pet.setVolume(0.4)
-        
+
         self.sfx_panic = QSoundEffect()
         self.sfx_panic.setSource(QUrl.fromLocalFile(os.path.join(base_dir, "sounds", "panic.wav")))
         self.sfx_panic.setVolume(0.4)
@@ -2879,10 +2879,12 @@ class FriendLeaderboardDialog(QDialog):
         status = (member.get("status") or "IDLE").upper()
         online = bool(member.get("online", False))
         is_me = (name.strip().lower() == my_username.strip().lower())
+        is_focusing_now = (status == "FOCUS")
+        live_tag = "  •  LIVE" if (is_me and self.orb.is_pomo_running and self.orb.is_focus_mode) else ""
 
         card = QFrame()
-        border_col = "#ffb347" if is_me else "#323244"
-        bg_col = "#282836" if is_me else "#22222e"
+        border_col = "#ff6b6b" if is_focusing_now else ("#ffb347" if is_me else "#323244")
+        bg_col = "#2b2028" if is_focusing_now else ("#282836" if is_me else "#22222e")
         card.setStyleSheet(f"""
             QFrame {{
                 background-color: {bg_col};
@@ -2912,7 +2914,7 @@ class FriendLeaderboardDialog(QDialog):
         top_row.addWidget(dot_lbl)
 
         # Username (+ YOU tag)
-        display_name = f"{name} (YOU)" if is_me else name
+        display_name = f"{name} (YOU){live_tag}" if is_me else f"{name}{live_tag}"
         name_lbl = QLabel(display_name)
         name_lbl.setStyleSheet("color: #f1f5f9; font-size: 13px; font-weight: bold; border: none; background: transparent;")
         top_row.addWidget(name_lbl)
